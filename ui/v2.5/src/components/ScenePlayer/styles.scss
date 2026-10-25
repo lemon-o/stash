@@ -113,6 +113,10 @@ $sceneTabWidth: 450px;
     position: relative !important;
     cursor: pointer !important;
 
+    .vjs-icon-placeholder {
+      display: none !important;
+    }
+
     &:hover {
       background-color: rgba(255, 255, 255, 0.1) !important;
     }
@@ -134,24 +138,23 @@ $sceneTabWidth: 450px;
 
     // The sliding circular knob
     &::before {
-      display: flex !important;
-      align-items: center !important;
-      justify-content: center !important;
+      content: "" !important;
       position: absolute !important;
       top: 10px !important;
       width: 16px !important;
       height: 16px !important;
       border-radius: 50% !important;
-      font-size: 8px !important;
-      line-height: 1 !important;
       padding: 0 !important;
       margin: 0 !important;
-      transition: transform 0.2s cubic-bezier(0.4, 0, 0.2, 1), background-color 0.2s ease, color 0.2s ease !important;
+      background-repeat: no-repeat !important;
+      background-position: center !important;
+      background-size: 9px 9px !important;
+      transition: transform 0.2s cubic-bezier(0.4, 0, 0.2, 1), background-color 0.2s ease !important;
       z-index: 2 !important;
       box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4) !important;
     }
 
-    // Enabled state (On): knob slides right
+    // Enabled state (On): knob slides right, crisp vector play icon
     &.vjs-icon-play-circle {
       &::after {
         background-color: rgba(255, 255, 255, 0.45) !important;
@@ -160,13 +163,11 @@ $sceneTabWidth: 450px;
         left: 4px !important;
         transform: translateX(12px) !important;
         background-color: #ffffff !important;
-        color: #212121 !important;
-        content: "\f101" !important;
-        font-family: VideoJS !important;
+        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='%23212121' d='M6 4.2l5.5 3.8-5.5 3.8z'/%3E%3C/svg%3E") !important;
       }
     }
 
-    // Disabled state (Off): knob slides left
+    // Disabled state (Off): knob slides left, crisp vector pause/bar icon
     &.vjs-icon-cancel {
       &::after {
         background-color: rgba(255, 255, 255, 0.2) !important;
@@ -175,9 +176,7 @@ $sceneTabWidth: 450px;
         left: 4px !important;
         transform: translateX(0px) !important;
         background-color: #aaaaaa !important;
-        color: #1a1a1a !important;
-        content: "\f103" !important;
-        font-family: VideoJS !important;
+        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='%231a1a1a' d='M5 4.5h2v7H5zm4 0h2v7H9z'/%3E%3C/svg%3E") !important;
       }
     }
   }
@@ -1409,6 +1408,10 @@ $sceneTabWidth: 450px;
         max-width: 32px !important;
         margin: 0 1px !important;
 
+        .vjs-icon-placeholder {
+          display: none !important;
+        }
+
         &::after {
           left: 3px !important;
           top: 8px !important;
@@ -1418,11 +1421,11 @@ $sceneTabWidth: 450px;
         }
 
         &::before {
-          top: 6px !important;
+          top: 7px !important;
           width: 14px !important;
           height: 14px !important;
           border-radius: 50% !important;
-          font-size: 7px !important;
+          background-size: 8px 8px !important;
         }
 
         &.vjs-icon-play-circle::before {

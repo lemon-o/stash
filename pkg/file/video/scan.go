@@ -2,8 +2,10 @@ package video
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,11 +37,58 @@ func isMpegTsFile(filePath string) bool {
 	return false
 }
 
+func isMissingFastStart(filePath string) bool {
+	f, err := os.Open(filePath)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+
+	header := make([]byte, 8)
+	for {
+		n, err := f.Read(header)
+		if err != nil || n < 8 {
+			break
+		}
+		boxSize := binary.BigEndian.Uint32(header[0:4])
+		boxType := string(header[4:8])
+		if boxType == "moov" {
+			return false // moov before mdat => already has FastStart
+		}
+		if boxType == "mdat" {
+			return true // mdat before moov => missing FastStart!
+		}
+		if boxSize == 1 {
+			extHeader := make([]byte, 8)
+			if n, err := f.Read(extHeader); err != nil || n < 8 {
+				break
+			}
+			bigSize := binary.BigEndian.Uint64(extHeader)
+			if bigSize < 16 {
+				break
+			}
+			if _, err := f.Seek(int64(bigSize-16), io.SeekCurrent); err != nil {
+				break
+			}
+		} else if boxSize == 0 {
+			break
+		} else {
+			if boxSize < 8 {
+				break
+			}
+			if _, err := f.Seek(int64(boxSize-8), io.SeekCurrent); err != nil {
+				break
+			}
+		}
+	}
+	return false
+}
+
 func shouldAutoHeal(filePath string, container ffmpeg.Container, probeContainer string) bool {
 	ext := strings.ToLower(filepath.Ext(filePath))
-	// Detect files named .mp4 / .m4v that are actually MPEG-TS or FLV
-	if ext == ".mp4" || ext == ".m4v" {
-		if container == ffmpeg.Mpegts || probeContainer == "mpegts" || probeContainer == "flv" || isMpegTsFile(filePath) {
+	// Detect files named .mp4 / .m4v / .mov that are actually MPEG-TS/FLV or missing FastStart
+	if ext == ".mp4" || ext == ".m4v" || ext == ".mov" {
+		if container == ffmpeg.Mpegts || probeContainer == "mpegts" || probeContainer == "flv" || isMpegTsFile(filePath) || isMissingFastStart(filePath) {
 			return true
 		}
 	}

@@ -106,18 +106,46 @@ def optimize_file(item):
             err_msg = res.stderr.decode("utf-8", errors="ignore").strip()
             return idx, fn, sz_mb, elapsed, False, f"ffmpeg 失败: {err_msg}"
 
-        # Atomic replacement
-        os.rename(file_path, bak_path)
+        # Atomic replacement with retries
+        renamed = False
+        for attempt in range(5):
+            try:
+                os.rename(file_path, bak_path)
+                renamed = True
+                break
+            except Exception:
+                time.sleep(1.0)
+
+        if not renamed:
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
+            return idx, fn, sz_mb, elapsed, False, "文件被占用，无法重命名备份"
+
         try:
-            os.rename(temp_path, file_path)
+            for attempt in range(5):
+                try:
+                    os.rename(temp_path, file_path)
+                    break
+                except Exception:
+                    time.sleep(1.0)
+
             if os.path.exists(bak_path):
-                os.remove(bak_path)
+                try:
+                    os.remove(bak_path)
+                except Exception:
+                    pass
             return idx, fn, sz_mb, elapsed, True, "成功"
         except Exception as e:
             if os.path.exists(bak_path):
-                os.rename(bak_path, file_path)
+                try:
+                    os.rename(bak_path, file_path)
+                except Exception:
+                    pass
             if os.path.exists(temp_path):
-                os.remove(temp_path)
+                try:
+                    os.remove(temp_path)
+                except Exception:
+                    pass
             return idx, fn, sz_mb, elapsed, False, f"替换文件失败: {e}"
     except Exception as e:
         if os.path.exists(temp_path):

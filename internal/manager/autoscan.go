@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -90,6 +91,14 @@ func (a *AutoScanManager) startupCheck() {
 	}
 }
 
+func (a *AutoScanManager) normalizeKey(p string) string {
+	clean := filepath.Clean(p)
+	if runtime.GOOS == "windows" {
+		return strings.ToLower(clean)
+	}
+	return clean
+}
+
 func (a *AutoScanManager) refreshWatches() {
 	if a.watcher == nil {
 		return
@@ -97,10 +106,11 @@ func (a *AutoScanManager) refreshWatches() {
 
 	stashPaths := a.mgr.Config.GetStashPaths().Paths()
 	for _, root := range stashPaths {
-		if _, err := os.Stat(root); err != nil {
+		cleanRoot := filepath.Clean(root)
+		if _, err := os.Stat(cleanRoot); err != nil {
 			continue
 		}
-		a.addWatchRecursive(root)
+		a.addWatchRecursive(cleanRoot)
 	}
 }
 
@@ -126,18 +136,52 @@ func (a *AutoScanManager) addWatchRecursive(root string) {
 }
 
 func (a *AutoScanManager) addWatch(dir string) {
+	clean := filepath.Clean(dir)
+	key := a.normalizeKey(clean)
+
+	a.watchMu.Lock()
+	if a.watched[key] {
+		a.watchMu.Unlock()
+		return
+	}
+	a.watchMu.Unlock()
+
+	var err error
+	// Windows Explorer may hold a transient sharing lock while creating or renaming a folder; retry briefly
+	for attempt := 0; attempt < 3; attempt++ {
+		err = a.watcher.Add(clean)
+		if err == nil {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	if err != nil {
+		logger.Debugf("[AutoScan] Could not watch directory %q: %v", clean, err)
+		return
+	}
+
+	a.watchMu.Lock()
+	a.watched[key] = true
+	a.watchMu.Unlock()
+}
+
+func (a *AutoScanManager) removeWatchRecursive(dir string) {
+	clean := filepath.Clean(dir)
+	prefix := a.normalizeKey(clean)
+	prefixSep := prefix + string(filepath.Separator)
+
 	a.watchMu.Lock()
 	defer a.watchMu.Unlock()
 
-	if a.watched[dir] {
-		return
+	for k := range a.watched {
+		if k == prefix || strings.HasPrefix(k, prefixSep) {
+			delete(a.watched, k)
+			if a.watcher != nil {
+				_ = a.watcher.Remove(k)
+			}
+		}
 	}
-
-	if err := a.watcher.Add(dir); err != nil {
-		logger.Debugf("[AutoScan] Could not watch directory %q: %v", dir, err)
-		return
-	}
-	a.watched[dir] = true
 }
 
 func (a *AutoScanManager) watchLoop() {
@@ -157,18 +201,27 @@ func (a *AutoScanManager) watchLoop() {
 				continue
 			}
 
-			// If a new directory was created, watch it recursively
-			if event.Op.Has(fsnotify.Create) {
-				if info, err := os.Stat(event.Name); err == nil && info.IsDir() {
-					a.addWatchRecursive(event.Name)
+			cleanName := filepath.Clean(event.Name)
+
+			// If a new directory was created or renamed (moved into watched scope), watch it recursively
+			if event.Op.Has(fsnotify.Create) || event.Op.Has(fsnotify.Rename) {
+				if info, err := os.Stat(cleanName); err == nil && info.IsDir() {
+					a.addWatchRecursive(cleanName)
 					a.scheduleScan()
 					continue
 				}
 			}
 
+			// If a directory was removed or renamed away, remove dead watches
+			if event.Op.Has(fsnotify.Remove) || event.Op.Has(fsnotify.Rename) {
+				if _, err := os.Stat(cleanName); os.IsNotExist(err) {
+					a.removeWatchRecursive(cleanName)
+				}
+			}
+
 			// Check if relevant file operation
 			if event.Op.Has(fsnotify.Create) || event.Op.Has(fsnotify.Write) || event.Op.Has(fsnotify.Rename) || event.Op.Has(fsnotify.Remove) {
-				if useAsVideo(event.Name) || useAsImage(event.Name) || isZip(event.Name) {
+				if useAsVideo(cleanName) || useAsImage(cleanName) || isZip(cleanName) {
 					a.scheduleScan()
 				}
 			}
@@ -269,18 +322,19 @@ func (a *AutoScanManager) hasChanges(ctx context.Context) (bool, error) {
 
 	knownFiles := make(map[string]sqlite.FileBasicInfo, len(basics))
 	for _, b := range basics {
-		knownFiles[filepath.Clean(b.Path)] = b
+		knownFiles[a.normalizeKey(b.Path)] = b
 	}
 
 	diskCount := 0
 	hasDiff := false
 
 	for _, root := range stashPaths {
-		if _, err := os.Stat(root); err != nil {
+		cleanRoot := filepath.Clean(root)
+		if _, err := os.Stat(cleanRoot); err != nil {
 			continue
 		}
 
-		_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		_ = filepath.WalkDir(cleanRoot, func(path string, d fs.DirEntry, err error) error {
 			if err != nil || ctx.Err() != nil {
 				return nil
 			}
@@ -306,7 +360,7 @@ func (a *AutoScanManager) hasChanges(ctx context.Context) (bool, error) {
 			}
 
 			diskCount++
-			cleanPath := filepath.Clean(path)
+			cleanPath := a.normalizeKey(path)
 			dbItem, exists := knownFiles[cleanPath]
 			if !exists {
 				logger.Infof("[AutoScan] Detected unindexed file on disk: %s", path)

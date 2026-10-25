@@ -1990,6 +1990,8 @@ npx pnpm run start
      - 在 `IsMissingMetadata` 中注入自愈探测，使媒体库中已存在的历史伪装视频在触发扫描/增量扫描时自动无感自愈。
   2. **Python 插件与钩子双重兜底保障（`auto_group.py` & `auto_group.yml`）**：
      - 在 `Scene.Create.Post` 钩子中挂载 `heal_video_file`：新短片入库时自动检查，秒级自愈并静默调用 `metadataScan` 刷新库内记录；
+     - **全方位原子探测（TS 伪装 + 缺少 FastStart 尾部 moov 探测）**：集成 `check_box_order` 与 `should_heal_video`，不仅拦截首字节 `0x47` 的伪装 TS 直播流，更精准嗅探并识别出 `moov` 索引原子位于尾部（`missing_faststart`）的大型原生 MP4（如高码率 1.6GB+ 视频），自动调用 `-c copy -movflags +faststart` 将关键帧索引与元数据毫秒级回写至文件头部，彻底消除浏览器远程 Range 请求等待与拖动卡顿；
+     - 升级 Windows/SMB 多线程文件替换保护机制，加入 5 次重试容错，彻底防止文件被播放器句柄短暂占用时的替换失败；
      - 在全量扫描后处理（`run_full`）中全库遍历自愈检查；
      - 在 `auto_group.yml` 中新增独立系统任务 **「自动检测并修复卡顿视频（无损转为 FastStart MP4）」**，支持在设置任务面板中一键全库批量排查与秒级自愈。
 
@@ -2855,5 +2857,74 @@ npx pnpm run start
 
 ---
 
-*文档更新时间：2026-10-23*  
+### 任务九十六：首页全局搜索框各类型搜索结果最大展示数量由 4 项扩增为 6 项（优化双行栅格排版）
+
+* **用户需求背景**：
+  - 用户反馈：“这里的搜索结果，每种类型由4个的最大数量改为6”。
+  - 核心诉求：在首页全局搜索弹窗（`FrontPageSearchBar.tsx`）进行全域搜索（`全部` 分类）时，增加每个实体类别呈现的结果上限，由原来的 4 个扩展为 6 个。
+
+* **排版与逻辑分析**：
+  - 搜索建议卡片网格容器（`.category-grid`）采用 `repeat(auto-fill, minmax(180px, 1fr))` 弹性自适应列宽；在常规宽屏桌面分辨率下，容器单行刚好容纳 3 个结果卡片；
+  - 旧逻辑限制每个分类显示 4 项（`per_page: 4`），导致第二行仅显示 1 个孤立卡片并伴随大面积留白；
+  - 将上限提升至 6 项后，可形成完美的 3×2 双行完整网格布局，信息呈现更加饱满均衡。
+
+* **精准代码落地（`ui/v2.5/src/components/FrontPage/FrontPageSearchBar.tsx`）**：
+  - 对 7 大实体类别的 GraphQL 查询变量 `per_page` 进行统一调整（当 `categoryKey !== "<type>"` 即处于全域搜索时，数量由 4 提升为 6）：
+    1. **短片（Scenes）**：`per_page: categoryKey === "scenes" ? 12 : 6`
+    2. **图片（Images）**：`per_page: categoryKey === "images" ? 12 : 6`
+    3. **集合（Groups）**：`per_page: categoryKey === "groups" ? 12 : 6`
+    4. **场景标记（Scene Markers）**：`per_page: categoryKey === "markers" ? 12 : 6`
+    5. **画册（Galleries）**：`per_page: categoryKey === "galleries" ? 12 : 6`
+    6. **演员（Performers）**：`per_page: categoryKey === "performers" ? 12 : 6`
+    7. **片商（Studios）**：`per_page: categoryKey === "studios" ? 12 : 6`
+
+* **编译构建验证**：
+  - 执行 `npm run build`（Vite 生产打包），所有前端资源均成功编译生成，无任何语法或打包报错。
+
+---
+
+*文档更新时间：2026-10-25*  
 *维护者：Antigravity & User Pair-Programming*
+
+---
+
+### 任务九十七：目录内新建子文件夹连续视频入库自动扫描失效彻底根治（修复 Windows Explorer 文件夹更名句柄断裂、死句柄泄露与路径规范化）（v1.3.8）
+
+* **问题背景与机制复盘**：
+  - **用户反馈**：“创建文件夹后第一次放入视频，可以正常扫描到，第二次放入视频就不自动扫描了。补充：是在目录里创建文件夹”。
+  - **根因深度透视**：
+    1. **为什么第一次放入视频能正常扫描到？**
+       - 当用户在 Windows 资源管理器（或文件管理器）中右键“新建”→“文件夹”时，系统首先在磁盘上创建名为 `新建文件夹`（New folder）的临时目录；
+       - `fsnotify` 触发底层 `Create` 事件，`AutoScanManager` 的 `watchLoop` 监听到该事件并将 `新建文件夹` 纳入监听队列，同时通过 `a.scheduleScan()` 启动了一个 **10 秒的防抖倒计时**；
+       - 用户随即在资源管理器中输入真正的文件夹名称（例如 `MyMovie`）并回车，紧接着将第一个视频（`video1.mp4`）拖入该文件夹中；
+       - 此时创建文件夹时启动的 10 秒倒计时正好触发，执行全库全量扫描（`triggerScan(nil)`），`video1.mp4` 顺理成章地被扫入 Stash 媒体库中。
+    2. **为什么第二次放入视频就无法自动扫描了？**
+       - 资源管理器回车更名（`新建文件夹` → `MyMovie`）时，Windows 底层抛出的是更名事件（`Rename` / `sysFSMOVEDTO`）；
+       - 原 `watchLoop` 在目录监听注册逻辑中**仅判断了 `event.Op.Has(fsnotify.Create)`**，对 `Rename` 目录事件直接忽略，导致更名后的实际业务目录 `MyMovie` 未能建立起全新、有效的 recursive watch；
+       - 内存中 `a.watched` 依然记录着已不存在的临时文件夹路径，Windows 底层句柄处于游离或死句柄状态；
+       - 当用户隔开一段时间再往 `MyMovie` 中放入第二个视频（`video2.mp4`）时，系统再无新建文件夹产生的防抖定时器，且因目录未被有效监听，操作系统根本不会投递任何针对该视频的变更事件，自动扫描彻底失灵。
+    3. **次级隐患**：
+       - **死句柄累积**：旧文件夹被重命名或删除后，`AutoScanManager` 从未调用 `watcher.Remove` 及清理 `watched` map，造成句柄泄露；
+       - **Windows 大小写与瞬时锁**：Windows 资源管理器创建文件夹瞬间会持有短暂的排他锁，若单次挂载失败即永久错过；且 Windows 路径不区分大小写，Go 字符串 map 原生大小写敏感，易导致重复监听或比对漏判。
+
+* **精准代码落地（`internal/manager/autoscan.go`）**：
+  1. **目录监听全事件覆盖（`Create` 与 `Rename` 联合响应）**：
+     - 在 `watchLoop` 中，将新目录检测扩展为 `event.Op.Has(fsnotify.Create) || event.Op.Has(fsnotify.Rename)`；
+     - 凡是检测到路径为存在目录，立即通过 `addWatchRecursive(cleanName)` 建立深层递归实时监听，并调度防抖扫描。无论新建、改名还是跨目录移入，新文件夹 100% 获得实时监控。
+  2. **无效/已移除目录句柄自动注销（`removeWatchRecursive`）**：
+     - 监听 `Remove` 与 `Rename` 事件；当目标路径在磁盘上已不存在（`os.IsNotExist(err)`）时，自动触发 `removeWatchRecursive(cleanName)`；
+     - 递归遍历注销底层文件监听句柄并从内存 `watched` 字典中安全剔除，根治句柄泄露。
+  3. **路径归一化与瞬时锁重试机制（`normalizeKey` & `addWatch`）**：
+     - 引入 `normalizeKey(p)`：自动执行 `filepath.Clean`，且在 Windows 系统下统一转化为小写键（`strings.ToLower`），彻底免疫大小写差异；
+     - 在 `addWatch` 中引入 Windows 资源管理器锁竞争重试机制（3 次、50ms 递增退避），保障句柄挂载绝对成功。
+  4. **周期巡检比对双重保障（`hasChanges`）**：
+     - 在后台定时轮询（`hasChanges`）中，同步采用 `normalizeKey` 构建已知文件索引表及磁盘比对路径，杜绝 Windows 驱动器盘符大小写（如 `C:` 与 `c:`）失配导致误判或漏扫。
+
+* **测试与端到端验证**：
+  - 构建独立多阶段生命周期仿真测试（`test_robust.go`），完整模拟：
+    1. 资源管理器新建 `新建文件夹`；
+    2. 更名为 `MyMovies` 并成功清理旧监听、挂载新监听；
+    3. 依次放入视频 1（第 1 次入库，触发 SCAN #1）；
+    4. 放入视频 2（第 2 次入库，精准触发 SCAN #2）；
+    5. 放入视频 3（第 3 次入库，精准触发 SCAN #3）；
+  - 测试全部步骤 100% 稳定触发自动增量扫描，彻底根治二次入库静默失效问题。

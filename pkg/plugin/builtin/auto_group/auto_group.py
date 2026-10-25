@@ -822,30 +822,71 @@ def check_and_repair_scene_thumbnail(scene, client):
     return False
 
 
-def is_ts_masquerading_as_mp4(file_path):
-    real_path = resolve_real_path(file_path)
-    if not real_path or not os.path.exists(real_path):
-        return False
-    ext = os.path.splitext(real_path)[1].lower()
-    if ext not in [".mp4", ".m4v"]:
-        return False
+def check_box_order(file_path):
+    """
+    极速检查 MP4/MOV 文件是否已有 FastStart (moov 在 mdat 前) 或伪装容器
+    """
     try:
-        with open(real_path, "rb") as f:
+        with open(file_path, "rb") as f:
             header = f.read(16)
             if header and len(header) > 0 and header[0] == 0x47:
-                return True
+                return "ts_disguised"
             if header and len(header) >= 3 and header[:3] == b"FLV":
-                return True
-    except Exception:
-        pass
-    return False
+                return "flv_disguised"
+            f.seek(0)
+            while True:
+                box_hdr = f.read(8)
+                if len(box_hdr) < 8:
+                    break
+                box_size = int.from_bytes(box_hdr[:4], "big")
+                box_type = box_hdr[4:8]
+                if box_type == b"moov":
+                    return "has_faststart"
+                if box_type == b"mdat":
+                    return "missing_faststart"
+                if box_size == 1:
+                    ext_size = f.read(8)
+                    if len(ext_size) < 8:
+                        break
+                    box_size = int.from_bytes(ext_size, "big")
+                    f.seek(box_size - 16, os.SEEK_CUR)
+                elif box_size == 0:
+                    break
+                else:
+                    if box_size < 8:
+                        break
+                    f.seek(box_size - 8, os.SEEK_CUR)
+    except Exception as e:
+        return f"error_{e}"
+    return "unknown"
+
+
+def should_heal_video(file_path):
+    real_path = resolve_real_path(file_path)
+    if not real_path or not os.path.exists(real_path):
+        return False, "not_found"
+    ext = os.path.splitext(real_path)[1].lower()
+    if ext not in [".mp4", ".m4v", ".mov"]:
+        return False, "unsupported_ext"
+
+    st = check_box_order(real_path)
+    if st in ["ts_disguised", "flv_disguised", "missing_faststart"]:
+        return True, st
+    return False, st
+
+
+def is_ts_masquerading_as_mp4(file_path):
+    should_heal, _ = should_heal_video(file_path)
+    return should_heal
 
 
 def heal_video_file(file_path):
     real_path = resolve_real_path(file_path)
     if not real_path or not os.path.exists(real_path):
         return False
-    if not is_ts_masquerading_as_mp4(real_path):
+
+    should_heal, reason = should_heal_video(real_path)
+    if not should_heal:
         return False
 
     temp_path = real_path + ".tmp_heal.mp4"
@@ -859,7 +900,8 @@ def heal_video_file(file_path):
     except Exception:
         pass
 
-    log.LogInfo(f"[AutoHeal] 发现伪装格式或时间戳损坏视频: {real_path}，正在无损换封装为 FastStart MP4...")
+    reason_desc = "伪装 TS/FLV 直播流" if reason in ["ts_disguised", "flv_disguised"] else "缺少 FastStart (moov 在尾部)"
+    log.LogInfo(f"[AutoHeal] 发现需优化视频 ({reason_desc}): {real_path}，正在无损换封装为 FastStart MP4...")
 
     creationflags = 0
     if sys.platform == "win32":
@@ -874,26 +916,55 @@ def heal_video_file(file_path):
     ]
 
     try:
-        res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=creationflags, timeout=300)
+        res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=creationflags, timeout=1800)
         if res.returncode != 0 or not os.path.exists(temp_path) or os.path.getsize(temp_path) == 0:
             if os.path.exists(temp_path):
                 os.remove(temp_path)
             log.LogWarning(f"[AutoHeal] ffmpeg 无损修复失败 ({res.returncode}): {res.stderr.decode('utf-8', errors='ignore')}")
             return False
 
-        # Atomic replacement
-        os.rename(real_path, bak_path)
+        # Atomic replacement with retries
+        renamed = False
+        for _ in range(5):
+            try:
+                os.rename(real_path, bak_path)
+                renamed = True
+                break
+            except Exception:
+                time.sleep(1.0)
+
+        if not renamed:
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
+            log.LogWarning(f"[AutoHeal] 文件被占用，无法重命名备份: {real_path}")
+            return False
+
         try:
-            os.rename(temp_path, real_path)
+            for _ in range(5):
+                try:
+                    os.rename(temp_path, real_path)
+                    break
+                except Exception:
+                    time.sleep(1.0)
+
             if os.path.exists(bak_path):
-                os.remove(bak_path)
+                try:
+                    os.remove(bak_path)
+                except Exception:
+                    pass
             log.LogInfo(f"[AutoHeal] 视频自愈修复完成: {real_path} (已转为标准 FastStart MP4)")
             return True
         except Exception as e:
             if os.path.exists(bak_path):
-                os.rename(bak_path, real_path)
+                try:
+                    os.rename(bak_path, real_path)
+                except Exception:
+                    pass
             if os.path.exists(temp_path):
-                os.remove(temp_path)
+                try:
+                    os.remove(temp_path)
+                except Exception:
+                    pass
             log.LogWarning(f"[AutoHeal] 替换文件失败: {e}")
             return False
     except Exception as e:

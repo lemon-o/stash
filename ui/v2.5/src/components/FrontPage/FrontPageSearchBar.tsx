@@ -133,7 +133,7 @@ export const FrontPageSearchBar: React.FC = PatchComponent(
       variables: {
         filter: {
           page: 1,
-          per_page: categoryKey === "scenes" ? 12 : 4,
+          per_page: categoryKey === "scenes" ? 12 : 6,
           q: debouncedTerm,
         },
       },
@@ -146,7 +146,7 @@ export const FrontPageSearchBar: React.FC = PatchComponent(
       variables: {
         filter: {
           page: 1,
-          per_page: categoryKey === "images" ? 12 : 4,
+          per_page: categoryKey === "images" ? 12 : 6,
           q: debouncedTerm,
         },
       },
@@ -159,7 +159,7 @@ export const FrontPageSearchBar: React.FC = PatchComponent(
       variables: {
         filter: {
           page: 1,
-          per_page: categoryKey === "groups" ? 12 : 4,
+          per_page: categoryKey === "groups" ? 12 : 6,
           q: debouncedTerm,
         },
       },
@@ -172,7 +172,7 @@ export const FrontPageSearchBar: React.FC = PatchComponent(
       variables: {
         filter: {
           page: 1,
-          per_page: categoryKey === "markers" ? 12 : 4,
+          per_page: categoryKey === "markers" ? 12 : 6,
           q: debouncedTerm,
         },
       },
@@ -185,7 +185,7 @@ export const FrontPageSearchBar: React.FC = PatchComponent(
       variables: {
         filter: {
           page: 1,
-          per_page: categoryKey === "galleries" ? 12 : 4,
+          per_page: categoryKey === "galleries" ? 12 : 6,
           q: debouncedTerm,
         },
       },
@@ -199,7 +199,7 @@ export const FrontPageSearchBar: React.FC = PatchComponent(
       variables: {
         filter: {
           page: 1,
-          per_page: categoryKey === "performers" ? 12 : 4,
+          per_page: categoryKey === "performers" ? 12 : 6,
           q: debouncedTerm,
         },
       },
@@ -213,7 +213,7 @@ export const FrontPageSearchBar: React.FC = PatchComponent(
       variables: {
         filter: {
           page: 1,
-          per_page: categoryKey === "studios" ? 12 : 4,
+          per_page: categoryKey === "studios" ? 12 : 6,
           q: debouncedTerm,
         },
       },

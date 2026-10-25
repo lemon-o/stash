@@ -16,7 +16,7 @@ tasks:
     defaultArgs:
       mode: fix_thumbnails
   - name: 自动检测并修复卡顿视频（无损转为 FastStart MP4）
-    description: 遍历媒体库，自动检测伪装成 MP4 的 MPEG-TS 直播流与损坏视频，毫秒级无损转封装并修复时间戳，彻底消除卡顿转圈。
+    description: 遍历媒体库，自动检测伪装成 MP4 的 MPEG-TS 直播流与缺少 FastStart 索引的视频，毫秒级无损转封装并前置 moov 索引与修复时间戳，彻底消除卡顿转圈。
     defaultArgs:
       mode: heal_videos
 hooks:
