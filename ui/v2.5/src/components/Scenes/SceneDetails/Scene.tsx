@@ -1169,8 +1169,8 @@ const SceneLoader: React.FC<RouteComponentProps<ISceneParams>> = ({
       />
       <div className={`scene-player-container ${collapsed ? "expanded" : ""}`}>
         <ScenePlayer
-          key={scene.id}
-          scene={userScene}
+          key="ScenePlayer"
+          scene={userScene ?? scene}
           hideScrubberOverride={hideScrubber}
           autoplay={autoplay}
           permitLoop={!continuePlaylist}

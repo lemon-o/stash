@@ -1923,7 +1923,7 @@ npx pnpm run start
      - `>=1200px` 锁死 `.VideoPlayer` 高度为 `calc(100vh - 4rem)`，内层 `.video-wrapper` 使用 `flex: 1 1 0; min-height: 0; background: #000;`，由 Video.js 原生自适应 letterboxing（保持比例黑边填充居中），底栏控制条牢牢锚定在容器底端 `bottom: 0`，换片零位移；
      - `<1200px` 移动端统一采用 `height: 56.25vw; min-height: 240px;` 保证全画幅与竖屏视频一致尺寸。
   2. **自动播放竞态消除与换片容错（`ScenePlayer.tsx` & `Scene.tsx`）**：
-     - `Scene.tsx` 中改用 `key={scene.id}` 重新挂载播放器，确保换片时干净重置播放器生命周期与 `ready` 状态；
+     - `Scene.tsx` 保持播放器实例常驻（`key="ScenePlayer"`），确保自动连播与切片时全屏模式不被浏览器强制退出；同时在 `ScenePlayer.tsx` 中通过 `readySceneId` 引用同步机制精准消除切片竞态，保证换片时干净重置生命周期且全屏连续无缝播放；
      - `ScenePlayer.tsx` 播放 Effect 中为 `player.play()` 添加 Promise 异常捕获，若遭遇浏览器无交互自动播放拦截（`NotAllowedError`），自动静音后安全重试，保障切片流畅连播；
      - `Scene.tsx` 中当 `sceneQueue` 为空时，默认回退构造当前视图模式的 `ListFilterModel` 并加载队列；在 `queueNext` 与 `queuePrevious` 中容错处理 `currentQueueIndex === -1`，确保任意入口进入均能顺畅点击上下首与连播。
   3. **搜索框清除按钮精准绝对居中（`Shared/styles.scss` & `List/styles.scss`）**：
@@ -2928,3 +2928,34 @@ npx pnpm run start
     4. 放入视频 2（第 2 次入库，精准触发 SCAN #2）；
     5. 放入视频 3（第 3 次入库，精准触发 SCAN #3）；
   - 测试全部步骤 100% 稳定触发自动增量扫描，彻底根治二次入库静默失效问题。
+
+---
+
+### 任务九十八：视频播放器常驻化与无缝连播全屏保持（消除切片竞态、闭包陷阱与多用户安全面板空指针保护）（v1.3.9）
+
+* **用户需求背景与体验痛点**：
+  1. **换片与连播强制退出全屏**：当用户全屏观看并自动连播或手动点击“下一部”时，因播放器 DOM 节点被销毁并重新挂载（原 `key={scene.id}`），浏览器安全机制会强制退出全屏模式，严重破坏沉浸式观影体验；
+  2. **换片竞态与切片残留**：当播放器常驻后，若直接切换场景，旧视频的 markers（打点标记）、A-B 循环设置可能残留在新视频中；若新视频元数据尚未加载完成即触发 `play()`，容易引发浏览器自动播放拦截或黑屏卡顿；
+  3. **跳过按钮与播放结束闭包失效**：Video.js 插件注册的 `onNext`、`onPrevious` 和 `ended` 回调因 React 依赖闭包未及时更新，容易调用到陈旧的上下文处理函数；
+  4. **安全设置面板空指针保护**：在多用户安全面板（`SettingsSecurityPanel.tsx`）中，若当前用户信息尚未完成加载即渲染表格，直接读取 `currentUser.username` 会导致白屏崩溃。
+
+* **精准代码落地**：
+  1. **播放器实例常驻化与全屏模式保持（`Scene.tsx`）**：
+     - 将 `Scene.tsx` 中的 `<ScenePlayer>` 键值由 `key={scene.id}` 调整为固定标识 `key="ScenePlayer"`，并传入 `scene={userScene ?? scene}`；
+     - 播放器 DOM 节点不再随场景切换而销毁重建，彻底保障切片与连播期间全屏状态持续稳定无缝。
+  2. **换片生命周期精准重置与 `readySceneId` 竞态防护（`ScenePlayer.tsx`）**：
+     - 引入 `readySceneId` 引用变量，统一在 `loadstart`、`loadedmetadata`、`canplay` 事件中比对并更新；
+     - 切换场景时同步重置播放状态、清除旧 markers（`player.markers()?.clearMarkers()`）并重置 A-B 循环区间；
+     - 在自动播放 Effect 中增加 `readySceneId.current !== scene.id` 校验，确保只有新视频元数据真正就绪后才触发播放；
+     - 优化非断点视频播放位置初始化逻辑，结合 `player.readyState()` 安全对齐 `currentTime(0)`。
+  3. **Ref 解耦回调闭包（`ScenePlayer.tsx`）**：
+     - 引入 `onNextRef`、`onPreviousRef`、`onCompleteRef` 保持最新引用，彻底消除 Video.js 内部事件监听与跳过按钮闭包陈旧问题。
+  4. **多用户与活动缓存空指针与并发优化（`SettingsSecurityPanel.tsx` & `userActivity.ts`）**：
+     - 在安全面板单用户兜底逻辑中增加安全可选链：`username: currentUser?.username || "user"`；
+     - 在 `userActivity.ts` 的 `fetchUserActivityFromServer` 中于 `finally` 块彻底重置 `inFlightPromise = null;`，并在 `getOrFetchUserResumeTime` 中补充强类型索引保护。
+
+---
+
+*文档更新时间：2026-10-31*  
+*维护者：Antigravity & User Pair-Programming*
+

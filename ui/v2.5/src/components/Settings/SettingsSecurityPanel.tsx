@@ -528,7 +528,7 @@ export const SettingsSecurityPanel: React.FC = () => {
       return [
         {
           id: currentUser?.id || Date.now(),
-          username: currentUser.username,
+          username: currentUser?.username || "user",
           is_admin: false,
         },
       ];

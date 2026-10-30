@@ -153,9 +153,7 @@ export async function fetchUserActivityFromServer(
     } catch (e) {
       console.warn("[userActivity] Failed to fetch server activity:", e);
     } finally {
-      if (inFlightPromise === p) {
-        inFlightPromise = null;
-      }
+      inFlightPromise = null;
     }
     return memoryActivityMap;
   })();
@@ -186,11 +184,13 @@ export async function getOrFetchUserResumeTime(
   sceneId: string | number
 ): Promise<number> {
   const sid = String(sceneId);
-  if (memoryActivityMap[sid] !== undefined) {
-    return memoryActivityMap[sid].resume_time || 0;
+  const existing = (memoryActivityMap as UserActivityMap)[sid];
+  if (existing !== undefined) {
+    return existing.resume_time || 0;
   }
   await ensureUserActivityLoaded();
-  return memoryActivityMap[sid]?.resume_time || 0;
+  const loaded = (memoryActivityMap as UserActivityMap)[sid];
+  return loaded?.resume_time || 0;
 }
 
 export function getUserPlayCount(sceneId: string | number): number {

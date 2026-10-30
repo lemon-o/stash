@@ -286,6 +286,13 @@ export const ScenePlayer: React.FC<IScenePlayerProps> = PatchComponent(
     // durable autostart intent: unlike `auto`, this is not consumed by the
     // one-shot play effect, so it survives source failover (e.g. transcode fallback)
     const autostartIntent = useRef(false);
+    const readySceneId = useRef<string | null>(null);
+    const onNextRef = useRef(onNext);
+    onNextRef.current = onNext;
+    const onPreviousRef = useRef(onPrevious);
+    onPreviousRef.current = onPrevious;
+    const onCompleteRef = useRef(onComplete);
+    onCompleteRef.current = onComplete;
     const interactiveReady = useRef(false);
     const minimumPlayPercent = uiConfig?.minimumPlayPercent ?? 0;
     const trackActivity = uiConfig?.trackActivity ?? true;
@@ -482,6 +489,7 @@ export const ScenePlayer: React.FC<IScenePlayerProps> = PatchComponent(
 
         // reset sceneId to force reload sources
         sceneId.current = undefined;
+        readySceneId.current = null;
       };
       // empty deps - only init once
       // showAbLoopControls is necessary to re-init the player when the config changes
@@ -505,9 +513,9 @@ export const ScenePlayer: React.FC<IScenePlayerProps> = PatchComponent(
       const player = getPlayer();
       if (!player) return;
       const skipButtons = player.skipButtons();
-      skipButtons.setForwardHandler(onNext);
-      skipButtons.setBackwardHandler(onPrevious);
-    }, [getPlayer, onNext, onPrevious]);
+      skipButtons.setForwardHandler(() => onNextRef.current?.());
+      skipButtons.setBackwardHandler(() => onPreviousRef.current?.());
+    }, [getPlayer]);
 
     useEffect(() => {
       if (scene.interactive && interactiveInitialised) {
@@ -568,8 +576,11 @@ export const ScenePlayer: React.FC<IScenePlayerProps> = PatchComponent(
         }
       }
 
-      function loadstart(this: VideoJsPlayer) {
-        setReady(true);
+      function onSceneReady(this: VideoJsPlayer) {
+        if (sceneId.current && readySceneId.current !== sceneId.current) {
+          readySceneId.current = sceneId.current;
+          setReady(true);
+        }
       }
 
       function fullscreenchange(this: VideoJsPlayer) {
@@ -578,13 +589,17 @@ export const ScenePlayer: React.FC<IScenePlayerProps> = PatchComponent(
 
       player.on("canplay", canplay);
       player.on("playing", playing);
-      player.on("loadstart", loadstart);
+      player.on("loadstart", onSceneReady);
+      player.on("loadedmetadata", onSceneReady);
+      player.on("canplay", onSceneReady);
       player.on("fullscreenchange", fullscreenchange);
 
       return () => {
         player.off("canplay", canplay);
         player.off("playing", playing);
-        player.off("loadstart", loadstart);
+        player.off("loadstart", onSceneReady);
+        player.off("loadedmetadata", onSceneReady);
+        player.off("canplay", onSceneReady);
         player.off("fullscreenchange", fullscreenchange);
       };
     }, [getPlayer]);
@@ -638,11 +653,24 @@ export const ScenePlayer: React.FC<IScenePlayerProps> = PatchComponent(
       if (!file || scene.id === sceneId.current) return;
 
       sceneId.current = scene.id;
+      readySceneId.current = null;
 
       setReady(false);
 
       // reset on new scene
       player.trackActivity().reset();
+      player.markers()?.clearMarkers();
+      if (player.abLoopPlugin) {
+        const loopOpts = player.abLoopPlugin.getOptions();
+        if (loopOpts) {
+          player.abLoopPlugin.setOptions({
+            ...loopOpts,
+            start: 0,
+            end: false,
+            enabled: false,
+          });
+        }
+      }
 
       // always stop the interactive client on initialisation
       interactiveClient.pause();
@@ -916,17 +944,26 @@ export const ScenePlayer: React.FC<IScenePlayerProps> = PatchComponent(
               player.currentTime(startPosition);
             });
           }
-        } else if (!alwaysStartFromBeginning && !_initialTimestamp) {
-          getOrFetchUserResumeTime(scene.id).then((serverResume) => {
-            if (
-              serverResume >= 2 &&
-              (player.currentTime() || 0) < 3 &&
-              file.duration > serverResume
-            ) {
-              player.currentTime(serverResume);
-              setTime(serverResume);
-            }
-          });
+        } else {
+          if (player.readyState() >= 1) {
+            player.currentTime(0);
+          } else {
+            player.one("loadedmetadata", () => {
+              player.currentTime(0);
+            });
+          }
+          if (!alwaysStartFromBeginning && !_initialTimestamp) {
+            getOrFetchUserResumeTime(scene.id).then((serverResume) => {
+              if (
+                serverResume >= 2 &&
+                (player.currentTime() || 0) < 3 &&
+                file.duration > serverResume
+              ) {
+                player.currentTime(serverResume);
+                setTime(serverResume);
+              }
+            });
+          }
         }
       });
 
@@ -1226,7 +1263,12 @@ export const ScenePlayer: React.FC<IScenePlayerProps> = PatchComponent(
 
     useEffect(() => {
       const player = getPlayer();
-      if (!player || !ready || !auto.current) {
+      if (
+        !player ||
+        !ready ||
+        readySceneId.current !== scene.id ||
+        !auto.current
+      ) {
         return;
       }
 
@@ -1265,10 +1307,16 @@ export const ScenePlayer: React.FC<IScenePlayerProps> = PatchComponent(
       const player = getPlayer();
       if (!player) return;
 
-      player.on("ended", onComplete);
+      const handleEnded = () => {
+        onCompleteRef.current?.();
+      };
 
-      return () => player.off("ended");
-    }, [getPlayer, onComplete]);
+      player.on("ended", handleEnded);
+
+      return () => {
+        player.off("ended", handleEnded);
+      };
+    }, [getPlayer]);
 
     // set up mediaSession plugin
     useEffect(() => {
