@@ -1,7 +1,8 @@
-import React, { useCallback, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useHistory } from "react-router-dom";
 import { FormattedMessage, useIntl } from "react-intl";
 import * as GQL from "src/core/generated-graphql";
+import { getClient } from "src/core/StashService";
 import { objectTitle } from "src/core/files";
 import TextUtils from "src/utils/text";
 import { Icon } from "src/components/Shared/Icon";
@@ -48,6 +49,15 @@ function getSceneRecSeed(sceneId: string, salt: number = 0): number {
   return (seed % 90000000) + 10000000;
 }
 
+function prefetchSceneData(sceneId: string) {
+  getClient()
+    .query({
+      query: GQL.FindSceneDocument,
+      variables: { id: sceneId },
+    })
+    .catch(() => {});
+}
+
 const SceneRecommendationCard: React.FC<{
   item: IRecommendationItem;
   cardLink: string;
@@ -56,6 +66,15 @@ const SceneRecommendationCard: React.FC<{
   const { scene: s, reason, reasonLabel } = item;
   const intl = useIntl();
   const [isHovered, setIsHovered] = useState(false);
+  const hoverTimerRef = useRef<number>();
+
+  useEffect(() => {
+    return () => {
+      if (hoverTimerRef.current) {
+        window.clearTimeout(hoverTimerRef.current);
+      }
+    };
+  }, []);
 
   const file = getMainVideoFile(s.files);
   const title = objectTitle(s);
@@ -70,8 +89,23 @@ const SceneRecommendationCard: React.FC<{
       to={cardLink}
       className="scene-rec-card"
       onClick={(e) => onClick(e, s.id)}
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
+      onMouseEnter={() => {
+        prefetchSceneData(s.id);
+        if (hoverTimerRef.current) {
+          window.clearTimeout(hoverTimerRef.current);
+        }
+        hoverTimerRef.current = window.setTimeout(() => {
+          setIsHovered(true);
+        }, 150);
+      }}
+      onTouchStart={() => prefetchSceneData(s.id)}
+      onMouseLeave={() => {
+        if (hoverTimerRef.current) {
+          window.clearTimeout(hoverTimerRef.current);
+          hoverTimerRef.current = undefined;
+        }
+        setIsHovered(false);
+      }}
     >
       <div className="scene-rec-media">
         <img
@@ -140,11 +174,23 @@ export const SceneRecommendationsPanel: React.FC<ISceneRecommendationsPanelProps
     const [isRefreshing, setIsRefreshing] = useState(false);
     const [selectedCategory, setSelectedCategory] =
       useState<FilterCategory>("all");
+    const [settledSceneId, setSettledSceneId] = useState(scene.id);
+
+    // Debounce recommendation queries during rapid video switching
+    useEffect(() => {
+      if (settledSceneId === scene.id) return;
+      const timer = window.setTimeout(() => {
+        setSettledSceneId(scene.id);
+      }, 250);
+      return () => window.clearTimeout(timer);
+    }, [scene.id, settledSceneId]);
+
+    const isSettled = settledSceneId === scene.id;
 
     // Scene-specific seed ensures every scene has a distinct recommendation pool and random order
     const sceneSeed = useMemo(() => {
-      return getSceneRecSeed(scene.id, salt);
-    }, [scene.id, salt]);
+      return getSceneRecSeed(settledSceneId, salt);
+    }, [settledSceneId, salt]);
 
     const handleRefresh = useCallback(() => {
       setIsRefreshing(true);
@@ -174,7 +220,7 @@ export const SceneRecommendationsPanel: React.FC<ISceneRecommendationsPanelProps
           },
         },
       },
-      skip: !hasGroups,
+      skip: !isSettled || !hasGroups,
     });
 
     // 2. Performers matching
@@ -199,7 +245,7 @@ export const SceneRecommendationsPanel: React.FC<ISceneRecommendationsPanelProps
           },
         },
       },
-      skip: !hasPerformers,
+      skip: !isSettled || !hasPerformers,
     });
 
     // 3. Studio matching
@@ -221,7 +267,7 @@ export const SceneRecommendationsPanel: React.FC<ISceneRecommendationsPanelProps
           },
         },
       },
-      skip: !hasStudio,
+      skip: !isSettled || !hasStudio,
     });
 
     // 4. Tags matching (top 8 tags)
@@ -246,7 +292,7 @@ export const SceneRecommendationsPanel: React.FC<ISceneRecommendationsPanelProps
           },
         },
       },
-      skip: !hasTags,
+      skip: !isSettled || !hasTags,
     });
 
     // 5. Discovery / Library diversity query (seeded specifically for this scene)
@@ -259,6 +305,7 @@ export const SceneRecommendationsPanel: React.FC<ISceneRecommendationsPanelProps
           direction: GQL.SortDirectionEnum.Desc,
         },
       },
+      skip: !isSettled,
     });
 
     // Lookup sets for computing relevance scores
@@ -477,15 +524,29 @@ export const SceneRecommendationsPanel: React.FC<ISceneRecommendationsPanelProps
     ]);
 
     const isLoading =
+      !isSettled ||
       (hasGroups && groupResult.loading && !groupScenes.length) ||
       (hasPerformers && performerResult.loading && !performerScenes.length) ||
       (hasStudio && studioResult.loading && !studioScenes.length) ||
       (hasTags && tagResult.loading && !tagScenes.length) ||
       (discoveryResult.loading && !displayedItems.length);
 
+    const lastItemsRef = useRef<IRecommendationItem[]>([]);
+    if (displayedItems.length > 0) {
+      lastItemsRef.current = displayedItems;
+    }
+
+    const visibleItems = useMemo(() => {
+      if (displayedItems.length > 0) return displayedItems;
+      if (isLoading && lastItemsRef.current.length > 0) {
+        return lastItemsRef.current.filter((item) => item.scene.id !== scene.id);
+      }
+      return displayedItems;
+    }, [displayedItems, isLoading, scene.id]);
+
     const recIds = useMemo(
-      () => displayedItems.map((item) => item.scene.id),
-      [displayedItems]
+      () => visibleItems.map((item) => item.scene.id),
+      [visibleItems]
     );
 
     const recQueue = useMemo(() => {
@@ -608,11 +669,11 @@ export const SceneRecommendationsPanel: React.FC<ISceneRecommendationsPanelProps
         </div>
 
         <div className="scene-rec-list">
-          {isLoading && displayedItems.length === 0 ? (
+          {isLoading && visibleItems.length === 0 ? (
             <div className="scene-rec-loading">
               <LoadingIndicator />
             </div>
-          ) : displayedItems.length === 0 ? (
+          ) : visibleItems.length === 0 ? (
             <div className="scene-rec-empty">
               <FormattedMessage
                 id="no_recommended_scenes"
@@ -620,7 +681,7 @@ export const SceneRecommendationsPanel: React.FC<ISceneRecommendationsPanelProps
               />
             </div>
           ) : (
-            displayedItems.map((item) => (
+            visibleItems.map((item) => (
               <SceneRecommendationCard
                 key={item.scene.id}
                 item={item}

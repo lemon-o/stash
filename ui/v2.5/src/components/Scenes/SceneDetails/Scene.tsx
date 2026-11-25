@@ -12,6 +12,7 @@ import { useHistory, RouteComponentProps } from "react-router-dom";
 import { Helmet } from "react-helmet";
 import * as GQL from "src/core/generated-graphql";
 import {
+  getClient,
   mutateMetadataScan,
   useFindScene,
   useSceneIncrementO,
@@ -682,6 +683,7 @@ const ScenePage: React.FC<IProps> = PatchComponent("ScenePage", (props) => {
               hasMoreScenes={queueHasMoreScenes}
               onLessScenes={onQueueLessScenes}
               onMoreScenes={onQueueMoreScenes}
+              isVisible={activeTabKey === "scene-queue-panel"}
             />
           </Tab.Pane>
           <Tab.Pane eventKey="scene-markers-panel">
@@ -881,9 +883,18 @@ const SceneLoader: React.FC<RouteComponentProps<ISceneParams>> = ({
     () => new URLSearchParams(location.search),
     [location.search]
   );
+  const queueParamsKey = useMemo(() => {
+    const p = new URLSearchParams();
+    for (const key of ["qfp", "qsort", "qsortd", "qfq", "qfc", "qs"]) {
+      for (const val of queryParams.getAll(key)) {
+        p.append(key, val);
+      }
+    }
+    return p.toString();
+  }, [queryParams]);
   const sceneQueue = useMemo(
-    () => SceneQueue.fromQueryParameters(queryParams),
-    [queryParams]
+    () => SceneQueue.fromQueryParameters(new URLSearchParams(queueParamsKey)),
+    [queueParamsKey]
   );
   const queryContinue = useMemo(() => {
     const cont = queryParams.get("continue");
@@ -1023,6 +1034,36 @@ const SceneLoader: React.FC<RouteComponentProps<ISceneParams>> = ({
     history.replace(sceneLink);
   }
 
+  const isQueuePaging = useRef(false);
+
+  // Prefetch adjacent scenes in the queue so Next/Previous switches immediately from cache
+  useEffect(() => {
+    const activeSceneId = scene?.id;
+    if (!activeSceneId || queueScenes.length <= 1 || currentQueueIndex < 0) {
+      return;
+    }
+
+    const len = queueScenes.length;
+    const indices = new Set<number>([
+      (currentQueueIndex + 1) % len,
+      (currentQueueIndex - 1 + len) % len,
+    ]);
+    indices.delete(currentQueueIndex);
+
+    const client = getClient();
+    for (const idx of indices) {
+      const targetId = queueScenes[idx]?.id;
+      if (targetId) {
+        client
+          .query({
+            query: GQL.FindSceneDocument,
+            variables: { id: targetId },
+          })
+          .catch(() => {});
+      }
+    }
+  }, [scene?.id, queueScenes, currentQueueIndex]);
+
   async function queueNext(autoPlay: boolean) {
     if (queueScenes.length === 0) return;
 
@@ -1030,14 +1071,37 @@ const SceneLoader: React.FC<RouteComponentProps<ISceneParams>> = ({
       loadScene(queueScenes[currentQueueIndex + 1].id, autoPlay);
     } else if (
       currentQueueIndex >= 0 &&
-      currentQueueIndex === queueScenes.length - 1 &&
-      queueHasMoreScenes
+      currentQueueIndex === queueScenes.length - 1
     ) {
-      const loadedScenes = await onQueueMoreScenes();
-      if (loadedScenes && loadedScenes.length > 0) {
-        // set the page to the next page
-        const newPage = (sceneQueue.query?.currentPage ?? 1) + 1;
-        loadScene(loadedScenes[0].id, autoPlay, newPage);
+      if (queueHasMoreScenes) {
+        if (isQueuePaging.current) return;
+        isQueuePaging.current = true;
+        try {
+          const loadedScenes = await onQueueMoreScenes();
+          if (loadedScenes && loadedScenes.length > 0) {
+            // set the page to the next page
+            const newPage = (sceneQueue.query?.currentPage ?? 1) + 1;
+            loadScene(loadedScenes[0].id, autoPlay, newPage);
+          }
+        } finally {
+          isQueuePaging.current = false;
+        }
+      } else if (queueStart > 1 && sceneQueue.query) {
+        if (isQueuePaging.current) return;
+        isQueuePaging.current = true;
+        try {
+          const filterCopy = sceneQueue.query.clone();
+          filterCopy.currentPage = 1;
+          const query = await queryFindScenes(filterCopy);
+          const firstScenes = query.data.findScenes.scenes;
+          if (firstScenes.length > 0) {
+            loadScene(firstScenes[0].id, autoPlay, 1);
+          }
+        } finally {
+          isQueuePaging.current = false;
+        }
+      } else {
+        loadScene(queueScenes[0].id, autoPlay, sceneQueue.query ? 1 : undefined);
       }
     } else if (currentQueueIndex === -1 && queueScenes.length > 0) {
       loadScene(queueScenes[0].id, autoPlay);
@@ -1049,14 +1113,46 @@ const SceneLoader: React.FC<RouteComponentProps<ISceneParams>> = ({
 
     if (currentQueueIndex > 0) {
       loadScene(queueScenes[currentQueueIndex - 1].id, autoPlay);
-    } else if (currentQueueIndex === 0 && queueStart > 1) {
-      const loadedScenes = await onQueueLessScenes();
-      if (loadedScenes && loadedScenes.length > 0) {
-        const newPage = (sceneQueue.query?.currentPage ?? 1) - 1;
+    } else if (currentQueueIndex === 0) {
+      if (queueStart > 1) {
+        if (isQueuePaging.current) return;
+        isQueuePaging.current = true;
+        try {
+          const loadedScenes = await onQueueLessScenes();
+          if (loadedScenes && loadedScenes.length > 0) {
+            const newPage = (sceneQueue.query?.currentPage ?? 1) - 1;
+            loadScene(
+              loadedScenes[loadedScenes.length - 1].id,
+              autoPlay,
+              newPage
+            );
+          }
+        } finally {
+          isQueuePaging.current = false;
+        }
+      } else if (queueHasMoreScenes && sceneQueue.query) {
+        if (isQueuePaging.current) return;
+        isQueuePaging.current = true;
+        try {
+          const pages = Math.max(
+            1,
+            Math.ceil(queueTotal / sceneQueue.query.itemsPerPage)
+          );
+          const filterCopy = sceneQueue.query.clone();
+          filterCopy.currentPage = pages;
+          const query = await queryFindScenes(filterCopy);
+          const lastScenes = query.data.findScenes.scenes;
+          if (lastScenes.length > 0) {
+            loadScene(lastScenes[lastScenes.length - 1].id, autoPlay, pages);
+          }
+        } finally {
+          isQueuePaging.current = false;
+        }
+      } else {
         loadScene(
-          loadedScenes[loadedScenes.length - 1].id,
+          queueScenes[queueScenes.length - 1].id,
           autoPlay,
-          newPage
+          sceneQueue.query ? 1 : undefined
         );
       }
     } else if (currentQueueIndex === -1 && queueScenes.length > 0) {

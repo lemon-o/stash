@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import cx from "classnames";
 import { Button, Form, Spinner } from "react-bootstrap";
@@ -27,6 +27,7 @@ export interface IPlaylistViewer {
   onRandom: () => void;
   onMoreScenes: () => void;
   onLessScenes: () => void;
+  isVisible?: boolean;
 }
 
 export const QueueViewer: React.FC<IPlaylistViewer> = ({
@@ -42,12 +43,46 @@ export const QueueViewer: React.FC<IPlaylistViewer> = ({
   onSceneClicked,
   onMoreScenes,
   onLessScenes,
+  isVisible = true,
 }) => {
   const intl = useIntl();
   const [lessLoading, setLessLoading] = useState(false);
   const [moreLoading, setMoreLoading] = useState(false);
+  const currentItemRef = useRef<HTMLLIElement | null>(null);
 
-  const currentIndex = scenes.findIndex((s) => s.id === currentID);
+  // Scroll the active playlist item into view within its scrollable container
+  // biome-ignore lint/correctness/useExhaustiveDependencies: scroll to active item when currentID or scenes changes
+  useEffect(() => {
+    if (!isVisible) return;
+    const item = currentItemRef.current;
+    if (!item) return;
+
+    let parent: HTMLElement | null = item.parentElement;
+    while (
+      parent &&
+      parent !== document.body &&
+      parent !== document.documentElement
+    ) {
+      const { overflowY } = window.getComputedStyle(parent);
+      if (
+        (overflowY === "auto" || overflowY === "scroll") &&
+        parent.scrollHeight > parent.clientHeight
+      ) {
+        const parentRect = parent.getBoundingClientRect();
+        const itemRect = item.getBoundingClientRect();
+        const targetTop =
+          parent.scrollTop +
+          (itemRect.top - parentRect.top) -
+          (parent.clientHeight - itemRect.height) / 2;
+        parent.scrollTo({
+          top: Math.max(0, targetTop),
+          behavior: "smooth",
+        });
+        return;
+      }
+      parent = parent.parentElement;
+    }
+  }, [currentID, scenes, isVisible]);
 
   // HACK - this isn't a great way to handle loading state. Requires a larger refactor.
   // TODO - refactor this
@@ -80,9 +115,11 @@ export const QueueViewer: React.FC<IPlaylistViewer> = ({
   }
 
   function renderPlaylistEntry(scene: QueuedScene) {
+    const isCurrent = isCurrentScene(scene);
     return (
       <li
-        className={cx("my-2", { current: isCurrentScene(scene) })}
+        ref={isCurrent ? currentItemRef : undefined}
+        className={cx("my-2", { current: isCurrent })}
         key={scene.id}
       >
         <Link
@@ -129,7 +166,7 @@ export const QueueViewer: React.FC<IPlaylistViewer> = ({
           />
         </div>
         <div>
-          {currentIndex > 0 || start > 1 ? (
+          {scenes.length > 1 || hasMoreScenes || start > 1 ? (
             <Button
               className="minimal"
               variant="secondary"
@@ -140,7 +177,7 @@ export const QueueViewer: React.FC<IPlaylistViewer> = ({
           ) : (
             ""
           )}
-          {currentIndex < scenes.length - 1 || hasMoreScenes ? (
+          {scenes.length > 1 || hasMoreScenes || start > 1 ? (
             <Button
               className="minimal"
               variant="secondary"

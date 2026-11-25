@@ -28,11 +28,13 @@ export const SceneRecommendationRow: React.FC<IProps> = PatchComponent(
 
     const scenes = result.data?.findScenes.scenes ?? [];
 
+    const isMobile = ScreenUtils.useMediaQuery(
+      "only screen and (max-width: 768px)"
+    );
+
     if (!result.loading && !count) {
       return null;
     }
-
-    const isMobile = ScreenUtils.useMediaQuery("only screen and (max-width: 768px)");
 
     return (
       <RecommendationRow

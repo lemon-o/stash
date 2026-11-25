@@ -63,6 +63,20 @@ function saveStoredDailySalt(curDate: string, salt: number): void {
   }
 }
 
+function getTodayString(d: Date = new Date()): string {
+  return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+}
+
+let sessionSalt = (() => {
+  const cur = getTodayString();
+  const prev = getStoredDailySalt(cur);
+  // Advance salt once per full page load so every browser refresh gets a fresh batch,
+  // while in-app SPA navigation keeps the current batch stable.
+  const next = prev > 0 ? prev + 1 : Math.floor(Math.random() * 100000) + 1;
+  saveStoredDailySalt(cur, next);
+  return next;
+})();
+
 interface IRecommendedScenesRowProps {
   header: string;
   isTouch?: boolean;
@@ -76,26 +90,19 @@ export const RecommendedScenesRow: React.FC<IRecommendedScenesRowProps> =
       "only screen and (max-width: 768px)"
     );
 
-    // 1. Daily tracking & refresh state with localStorage persistence
-    const [todayStr, setTodayStr] = useState(() => {
-      const d = new Date();
-      return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
-    });
-    const [salt, setSalt] = useState(() => {
-      const d = new Date();
-      const cur = `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
-      return getStoredDailySalt(cur);
-    });
+    // 1. Daily tracking & refresh state (new batch on every page reload)
+    const [todayStr, setTodayStr] = useState(() => getTodayString());
+    const [salt, setSalt] = useState(() => sessionSalt);
     const [isRefreshing, setIsRefreshing] = useState(false);
 
     // Watch date change (e.g. past midnight or tab focus on next day)
     useEffect(() => {
       const checkDate = () => {
-        const d = new Date();
-        const cur = `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+        const cur = getTodayString();
         if (cur !== todayStr) {
           setTodayStr(cur);
-          const newSalt = getStoredDailySalt(cur);
+          const newSalt = getStoredDailySalt(cur) + 1;
+          sessionSalt = newSalt;
           setSalt(newSalt);
           saveStoredDailySalt(cur, newSalt);
         }
@@ -115,13 +122,13 @@ export const RecommendedScenesRow: React.FC<IRecommendedScenesRowProps> =
         if (e.key === STORAGE_KEY_DAILY_REC_SALT && e.newValue) {
           try {
             const parsed = JSON.parse(e.newValue);
-            const d = new Date();
-            const cur = `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+            const cur = getTodayString();
             if (
               parsed &&
               parsed.date === cur &&
               typeof parsed.salt === "number"
             ) {
+              sessionSalt = parsed.salt;
               setSalt(parsed.salt);
             }
           } catch {}
@@ -136,10 +143,10 @@ export const RecommendedScenesRow: React.FC<IRecommendedScenesRowProps> =
 
     const handleRefresh = useCallback(() => {
       setIsRefreshing(true);
-      const d = new Date();
-      const cur = `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+      const cur = getTodayString();
       setSalt((s) => {
         const nextSalt = s + 1;
+        sessionSalt = nextSalt;
         saveStoredDailySalt(cur, nextSalt);
         return nextSalt;
       });

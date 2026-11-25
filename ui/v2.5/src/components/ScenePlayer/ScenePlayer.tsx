@@ -280,6 +280,8 @@ export const ScenePlayer: React.FC<IScenePlayerProps> = PatchComponent(
 
     const [fullscreen, setFullscreen] = useState(false);
     const [showScrubber, setShowScrubber] = useState(false);
+    const showScrubberRef = useRef(showScrubber);
+    showScrubberRef.current = showScrubber;
 
     const started = useRef(false);
     const auto = useRef(false);
@@ -629,7 +631,7 @@ export const ScenePlayer: React.FC<IScenePlayerProps> = PatchComponent(
       }
 
       function timeupdate(this: VideoJsPlayer) {
-        if (this.paused()) return;
+        if (this.paused() || !showScrubberRef.current) return;
         setTime(this.currentTime());
       }
 
@@ -652,10 +654,16 @@ export const ScenePlayer: React.FC<IScenePlayerProps> = PatchComponent(
       // don't re-initialise the player unless the scene has changed
       if (!file || scene.id === sceneId.current) return;
 
-      sceneId.current = scene.id;
+      const targetSceneId = scene.id;
+      sceneId.current = targetSceneId;
       readySceneId.current = null;
 
       setReady(false);
+
+      // Pause immediately on scene switch so old playback stops before new stream buffers
+      if (!player.paused()) {
+        player.pause();
+      }
 
       // reset on new scene
       player.trackActivity().reset();
@@ -934,6 +942,7 @@ export const ScenePlayer: React.FC<IScenePlayerProps> = PatchComponent(
       );
 
       player.ready(() => {
+        if (sceneId.current !== targetSceneId) return;
         player.vttThumbnails().src(scene.paths.vtt ?? null);
 
         if (startPosition >= 2) {
@@ -941,7 +950,9 @@ export const ScenePlayer: React.FC<IScenePlayerProps> = PatchComponent(
             player.currentTime(startPosition);
           } else {
             player.one("loadedmetadata", () => {
-              player.currentTime(startPosition);
+              if (sceneId.current === targetSceneId) {
+                player.currentTime(startPosition);
+              }
             });
           }
         } else {
@@ -949,11 +960,14 @@ export const ScenePlayer: React.FC<IScenePlayerProps> = PatchComponent(
             player.currentTime(0);
           } else {
             player.one("loadedmetadata", () => {
-              player.currentTime(0);
+              if (sceneId.current === targetSceneId) {
+                player.currentTime(0);
+              }
             });
           }
           if (!alwaysStartFromBeginning && !_initialTimestamp) {
-            getOrFetchUserResumeTime(scene.id).then((serverResume) => {
+            getOrFetchUserResumeTime(targetSceneId).then((serverResume) => {
+              if (sceneId.current !== targetSceneId) return;
               if (
                 serverResume >= 2 &&
                 (player.currentTime() || 0) < 3 &&

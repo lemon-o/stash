@@ -2959,3 +2959,30 @@ npx pnpm run start
 *文档更新时间：2026-10-31*  
 *维护者：Antigravity & User Pair-Programming*
 
+---
+
+### 任务九十九：播放队列循环连播与预加载优化、推荐列表防抖与渲染性能提升（v1.3.10）
+
+* **用户需求背景与优化目标**：
+  1. **队列循环连播与翻页健壮性**：播放队列到达队尾或队首时支持无缝循环跨页跳转，并防止快速连点导致重复翻页；
+  2. **秒级切歌与列表自动定位**：提前预取相邻上下部场景数据，并在播放列表侧栏自动将当前播放项平滑滚动至可视区中心；
+  3. **推荐面板刷新体验与切歌防抖**：首页推荐支持每次全页刷新轮换批次、SPA 跳转保持稳定；详情页推荐面板在连续切歌时防抖并保留过渡列表，避免闪烁与请求风暴；
+  4. **播放器高频渲染与 Hooks 规范修复**：减少播放进度更新触发的无谓组件重渲染，并修复 `SceneRecommendationRow` 的 React Hooks 调用顺序隐患。
+
+* **精准代码落地**：
+  1. **队列首尾循环、防重入与相邻预取（`Scene.tsx` & `QueueViewer.tsx`）**：
+     - 在 `Scene.tsx` 中引入 `isQueuePaging` 锁保护翻页，支持到达末尾自动回到首页/首部、到达开头自动跳转至末页/尾部；
+     - 增加相邻场景自动预取（Prefetch）Effect，自动预加载上一部与下一部 `FindSceneDocument` 数据；
+     - 在 `QueueViewer.tsx` 中新增 `isVisible` 与 `currentItemRef`，当队列面板可见或切换当前影片时自动居中平滑滚动，并优化翻页按钮显示条件。
+  2. **推荐刷新策略、切换防抖与 Hooks 修复（`RecommendedScenesRow.tsx`、`SceneRecommendationsPanel.tsx`、`SceneRecommendationRow.tsx`）**：
+     - 在 `RecommendedScenesRow.tsx` 中引入会话级 `sessionSalt`，实现整页刷新更新批次、站内路由跳转保持稳定的体验；
+     - 在 `SceneRecommendationsPanel.tsx` 中增加 250ms `settledSceneId` 切换防抖与 `lastItemsRef` 缓存兜底，消除连续切歌时的闪烁与重复请求；
+     - 将 `SceneRecommendationRow.tsx` 中的 `ScreenUtils.useMediaQuery` 移至条件 `return null` 之前，符合 React Hooks 规则。
+  3. **播放器渲染优化与竞态防护（`ScenePlayer.tsx`）**：
+     - 引入 `showScrubberRef` 仅在显示时间轴预览时触发 `setTime` 更新，降低 `timeupdate` 渲染开销，并在切换场景异步加载期间增加 `targetSceneId` 校验。
+
+---
+
+*文档更新时间：2026-11-25*  
+*维护者：Antigravity & User Pair-Programming*
+
