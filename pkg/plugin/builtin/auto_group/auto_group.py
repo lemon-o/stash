@@ -2,6 +2,7 @@ import os
 import sys
 import json
 import re
+import shutil
 import base64
 import hashlib
 import sqlite3
@@ -14,7 +15,7 @@ import urllib.error
 sys.path.insert(0, os.path.dirname(__file__))
 import log
 
-def get_config_port():
+def get_config_value(key):
     try:
         candidates = []
         cfg_env = os.environ.get("STASH_CONFIG_FILE")
@@ -25,15 +26,69 @@ def get_config_port():
             os.path.abspath(os.path.join(os.getcwd(), "config.yml")),
             "/root/.stash/config.yml",
         ])
+        prefix = f"{key}:"
         for config_path in candidates:
             if os.path.exists(config_path):
                 with open(config_path, "r", encoding="utf-8") as f:
                     for line in f:
                         line = line.strip()
-                        if line.startswith("port:"):
-                            return int(line.split(":", 1)[1].strip())
+                        if line.startswith(prefix):
+                            val = line.split(":", 1)[1].strip().strip('"').strip("'")
+                            if val:
+                                return val
     except Exception:
         pass
+    return None
+
+
+def find_media_binary(name):
+    cfg_key = "ffmpeg_path" if name == "ffmpeg" else "ffprobe_path"
+    cfg_val = get_config_value(cfg_key)
+    if cfg_val and os.path.exists(cfg_val):
+        return cfg_val
+    which_val = shutil.which(name)
+    if which_val:
+        return which_val
+    ext = ".exe" if sys.platform == "win32" else ""
+    base_dirs = [
+        os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")),
+        os.path.abspath(os.path.join(os.getcwd(), "data")),
+        os.path.abspath(os.path.join(os.getcwd(), "bin")),
+        os.getcwd(),
+    ]
+    for d in base_dirs:
+        cand = os.path.join(d, f"{name}{ext}")
+        if os.path.exists(cand):
+            return cand
+    return name
+
+
+def has_real_group_cover(group):
+    """
+    判断集合是否真的拥有自定义封面图。
+    注意：Stash GraphQL 的 front_image_path 在无封面时仍会返回带 `default=true` 的默认图标 URL，
+    不能仅用 `bool(front_image_path)` 判断！
+    """
+    if not group:
+        return False
+    path = group.get("front_image_path")
+    if not path or not isinstance(path, str):
+        return False
+    lower_path = path.strip().lower()
+    if not lower_path:
+        return False
+    if re.search(r"(?:^|[?&])default=true(?:&|$)", lower_path):
+        return False
+    return True
+
+
+def get_config_port():
+    val = get_config_value("port")
+    if val:
+        try:
+            return int(val)
+        except Exception:
+            pass
     return 9999
 
 def get_sqlite_path():
@@ -157,7 +212,7 @@ class StashClient:
                     group_map[key] = g
                 else:
                     existing = group_map[key]
-                    if (g.get("scene_count") or 0) > (existing.get("scene_count") or 0) or (g.get("front_image_path") and not existing.get("front_image_path")):
+                    if (g.get("scene_count") or 0) > (existing.get("scene_count") or 0) or (has_real_group_cover(g) and not has_real_group_cover(existing)):
                         group_map[key] = g
             return group_map
         except Exception as e:
@@ -563,7 +618,7 @@ def cleanup_duplicate_groups(client):
             dups.sort(
                 key=lambda x: (
                     -(x.get("scene_count") or 0),
-                    0 if x.get("front_image_path") else 1,
+                    0 if has_real_group_cover(x) else 1,
                     int(x.get("id", 999999))
                 )
             )
@@ -606,40 +661,62 @@ def cleanup_duplicate_groups(client):
         log.LogWarning(f"清理重复集合时发生错误: {e}")
 
 
-def find_cover_image_on_disk(folder_dir, col_name):
+def find_cover_image_on_disk(folder_dir, col_name, max_depth=2):
     if not folder_dir:
         return None
     folder_dir = resolve_real_path(folder_dir)
     if not os.path.exists(folder_dir):
         return None
 
+    img_exts = (".jpg", ".jpeg", ".jfif", ".png", ".webp", ".gif")
     patterns = [
-        re.compile(r"^(poster|cover|folder|front)\.(jpe?g|png|webp)$", re.IGNORECASE),
-        re.compile(rf"^{re.escape(col_name)}\.(jpe?g|png|webp)$", re.IGNORECASE),
-        re.compile(r".*(poster|cover|folder|front).*\.(jpe?g|png|webp)$", re.IGNORECASE),
+        re.compile(r"^(poster|cover|folder|front)\.(jpe?g|jfif|png|webp|gif)$", re.IGNORECASE),
+        re.compile(rf"^{re.escape(col_name)}\.(jpe?g|jfif|png|webp|gif)$", re.IGNORECASE),
+        re.compile(r".*(poster|cover|folder|front).*\.(jpe?g|jfif|png|webp|gif)$", re.IGNORECASE),
     ]
 
-    try:
-        entries = os.listdir(folder_dir)
-    except Exception:
-        return None
+    def _scan_dir(target_dir):
+        try:
+            entries = sorted(os.listdir(target_dir))
+        except Exception:
+            return None, []
 
-    for pat in patterns:
+        subdirs = []
+        files = []
         for entry in entries:
             if is_ignored_path(entry):
                 continue
-            if pat.match(entry):
-                img_path = os.path.join(folder_dir, entry)
-                if os.path.isfile(img_path):
-                    return file_to_data_uri(img_path)
+            full = os.path.join(target_dir, entry)
+            if os.path.isfile(full):
+                files.append((entry, full))
+            elif os.path.isdir(full):
+                subdirs.append(full)
 
-    for entry in entries:
-        if is_ignored_path(entry):
-            continue
-        if entry.lower().endswith((".jpg", ".jpeg", ".png", ".webp")):
-            img_path = os.path.join(folder_dir, entry)
-            if os.path.isfile(img_path):
-                return file_to_data_uri(img_path)
+        for pat in patterns:
+            for entry, full in files:
+                if pat.match(entry):
+                    uri = file_to_data_uri(full)
+                    if uri:
+                        return uri, subdirs
+
+        for entry, full in files:
+            if entry.lower().endswith(img_exts):
+                uri = file_to_data_uri(full)
+                if uri:
+                    return uri, subdirs
+
+        return None, subdirs
+
+    # BFS scan up to max_depth so top-level posters win, while nested folders still find covers
+    queue = [(folder_dir, 0)]
+    while queue:
+        cur_dir, depth = queue.pop(0)
+        uri, subdirs = _scan_dir(cur_dir)
+        if uri:
+            return uri
+        if depth < max_depth:
+            for sd in subdirs:
+                queue.append((sd, depth + 1))
 
     return None
 
@@ -652,6 +729,8 @@ def file_to_data_uri(filepath):
             mime = "image/png"
         elif ext == ".webp":
             mime = "image/webp"
+        elif ext == ".gif":
+            mime = "image/gif"
 
         with open(filepath, "rb") as f:
             data = f.read()
@@ -722,10 +801,14 @@ def extract_optimal_frame_ffmpeg(video_path, duration=None):
     if not video_path or not os.path.exists(video_path):
         return None
 
+    ffmpeg_bin = find_media_binary("ffmpeg")
+    ffprobe_bin = find_media_binary("ffprobe")
+    creationflags = 0x08000000 if sys.platform == "win32" else 0
+
     if duration is None or duration <= 0:
         try:
-            cmd = ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", video_path]
-            res = subprocess.check_output(cmd, stderr=subprocess.DEVNULL, timeout=10)
+            cmd = [ffprobe_bin, "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", video_path]
+            res = subprocess.check_output(cmd, stderr=subprocess.DEVNULL, creationflags=creationflags, timeout=15)
             duration = float(res.decode().strip())
         except Exception:
             duration = 0.0
@@ -749,8 +832,8 @@ def extract_optimal_frame_ffmpeg(video_path, duration=None):
     for _, t in candidates:
         out_file = os.path.join(temp_dir, f"stash_thumb_{os.getpid()}_{int(t*100)}.jpg")
         try:
-            cmd = ["ffmpeg", "-y", "-ss", f"{t:.3f}", "-i", video_path, "-vframes", "1", "-q:v", "2", out_file]
-            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+            cmd = [ffmpeg_bin, "-y", "-ss", f"{t:.3f}", "-i", video_path, "-vframes", "1", "-q:v", "2", out_file]
+            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=creationflags, timeout=20)
             if os.path.exists(out_file) and os.path.getsize(out_file) > 0:
                 with open(out_file, "rb") as f:
                     raw_bytes = f.read()
@@ -1007,13 +1090,16 @@ def get_or_create_group(client, col_name, folder_dir, scene_id, file_path, group
     group = groups_map.get(col_key) if groups_map is not None else None
 
     if group:
-        if not group.get("front_image_path"):
+        if not has_real_group_cover(group):
             log.LogInfo(f"集合 【{col_name}】 暂无封面图，正在自动生成...")
             cover_data_uri = resolve_group_cover(folder_dir, col_name, scene_id, file_path)
             if cover_data_uri:
-                client.update_group_cover(group["id"], cover_data_uri)
-                group["front_image_path"] = "updated"
-                log.LogInfo(f"成功为集合 【{col_name}】 设置封面图")
+                try:
+                    client.update_group_cover(group["id"], cover_data_uri)
+                    group["front_image_path"] = "updated"
+                    log.LogInfo(f"成功为集合 【{col_name}】 设置封面图")
+                except Exception as e:
+                    log.LogWarning(f"为集合 【{col_name}】 设置封面图失败: {e}")
         return group
 
     # Synchronize creation with inter-process lock
@@ -1048,11 +1134,14 @@ def get_or_create_group(client, col_name, folder_dir, scene_id, file_path, group
             group = existing
             if groups_map is not None:
                 groups_map[col_key] = group
-            if not group.get("front_image_path"):
+            if not has_real_group_cover(group):
                 cover_data_uri = resolve_group_cover(folder_dir, col_name, scene_id, file_path)
                 if cover_data_uri:
-                    client.update_group_cover(group["id"], cover_data_uri)
-                    group["front_image_path"] = "updated"
+                    try:
+                        client.update_group_cover(group["id"], cover_data_uri)
+                        group["front_image_path"] = "updated"
+                    except Exception as e:
+                        log.LogWarning(f"为集合 【{col_name}】 补充封面图失败: {e}")
             return group
 
         # Truly does not exist anywhere -> create it
@@ -1158,6 +1247,7 @@ def resolve_folder_cover(cur, fold_id, fold_path, col_dir, col_name):
             if cover:
                 return cover
             vpath = os.path.join(fpath, fname) if fpath and fname else None
+            vpath = resolve_real_path(vpath) if vpath else None
             if vpath and os.path.exists(vpath):
                 cover = extract_frame_ffmpeg(vpath)
                 if cover:
@@ -1406,7 +1496,7 @@ def sync_folder_collections(client, library_roots=None):
             group_id = int(group["id"])
 
             # 3. 如果集合存在但没有封面，补全封面
-            if not group.get("front_image_path"):
+            if not has_real_group_cover(group):
                 cover_uri = resolve_folder_cover(cur, fold_id, fold_path, col_dir, col_name)
                 if cover_uri:
                     try:
@@ -1415,7 +1505,7 @@ def sync_folder_collections(client, library_roots=None):
                         updated_covers += 1
                         log.LogInfo(f"为集合 【{col_name}】 补全设置封面图")
                     except Exception as e:
-                        log.LogDebug(f"更新集合封面失败: {e}")
+                        log.LogWarning(f"更新集合 【{col_name}】 封面失败: {e}")
 
             # 4. 确保该子文件夹（及子目录）下的所有短片均与该集合关联
             scene_ids = cur.execute("""

@@ -2986,3 +2986,26 @@ npx pnpm run start
 *文档更新时间：2026-11-25*  
 *维护者：Antigravity & User Pair-Programming*
 
+---
+
+### 任务一百：修复自动分组（auto_group）集合默认封面误判、跨平台 ffmpeg 路径寻址与子目录封面深度搜索（v1.3.11）
+
+* **问题背景与根因**：
+  1. **集合无封面时未能自动生成封面**：Stash GraphQL 在集合未设置自定义封面时，`front_image_path` 仍会返回带有 `?default=true` 的默认占位图标 URL；旧代码使用 `not group.get("front_image_path")` 判空导致误判为“已有封面”，跳过了自动封面提取与上传；
+  2. **Windows / 容器环境 ffmpeg 寻址失败**：原逻辑硬编码调用 `"ffmpeg"` / `"ffprobe"` 且未读取 `config.yml` 配置路径，在桌面版内置 `data`/`bin` 目录或未加入全局 `PATH` 的环境中会导致抽帧失败；
+  3. **多层级文件夹封面遗漏**：封面图片位于子目录（如二级目录）或采用 `.jfif` / `.gif` 格式时无法被自动识别。
+
+* **精准代码落地（`pkg/plugin/builtin/auto_group/auto_group.py`）**：
+  1. **真实封面识别函数 `has_real_group_cover`**：
+     - 精确过滤 `default=true` 查询参数，在分组去重、创建前检查、全量/增量同步及重复集合清理中统一采用 `has_real_group_cover`，彻底修复无自定义封面时跳过补全的问题。
+  2. **通用配置读取与媒体工具寻址（`get_config_value` & `find_media_binary`）**：
+     - 依次探测 `config.yml`（`ffmpeg_path` / `ffprobe_path`）、系统 `PATH` 以及 Stash 相邻目录（`data`、`bin`、插件上级目录），并补充 Windows `creationflags` 无黑框执行与超时放宽（15s/20s）。
+  3. **磁盘封面深度搜索与路径解析增强**：
+     - `find_cover_image_on_disk` 支持 `max_depth=2` 深度检索及 `.jfif` / `.gif` 格式；
+     - `resolve_folder_cover` 对视频路径执行 `resolve_real_path` 映射后再抽帧，并为封面上传补充异常告警日志。
+
+---
+
+*文档更新时间：2026-12-08*  
+*维护者：Antigravity & User Pair-Programming*
+
