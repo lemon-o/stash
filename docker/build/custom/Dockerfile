@@ -52,6 +52,7 @@ RUN BUILD_DATE=$(date +"%Y-%m-%d %H:%M:%S") make ui-only
 
 # Build Backend
 FROM golang:1.25.9-alpine AS backend
+ENV GOPROXY="https://proxy.golang.org,https://goproxy.cn,https://goproxy.io,direct"
 RUN apk add --no-cache make alpine-sdk
 WORKDIR /stash
 COPY ./go* ./*.go Makefile gqlgen.yml .gqlgenc.yml /stash/
