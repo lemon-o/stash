@@ -9,6 +9,7 @@ model:
   filename: internal/api/generated_models.go
 
 struct_tag: gqlgen
+skip_mod_tidy: true
 
 autobind:
   - github.com/stashapp/stash/internal/api
